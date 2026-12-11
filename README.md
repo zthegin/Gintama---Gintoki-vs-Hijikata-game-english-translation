@@ -102,6 +102,8 @@ All 53,816 editable battle records across 90 scripts have English text. The [Bat
 
 These are percentages of the indexed records, not of the whole game. Some strings may still need indexing, and complete in-game playtesting is pending. The graphics and native UI totals have no complete inventory to compare against.
 
+Found an awkward line or a clipped letter? Use **Suggest on GitHub** in the relevant editor for wording fixes. For display problems, open an issue with the script or entry ID and a short description. Keep ROMs, saves and private file paths out of the report.
+
 ## More help
 
 - [Installation and troubleshooting](docs/APPLY_PATCH.md)
