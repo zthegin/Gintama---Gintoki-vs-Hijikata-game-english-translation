@@ -176,5 +176,71 @@ class CutsceneTests(unittest.TestCase):
             self.assertEqual(c.load_scene(Path("unused.json")), self.scene)
 
 
+    def test_reuses_records_between_scripts(self):
+        self.scene["messages"][0]["parts"] = ["Hello there friend ", "Gin Tama", "!"]
+        target, fonts, _, first = self.build()
+        self.assertGreater(first["extra_font_records"], 0)
+        again, repeated_fonts, _, second = c.prepare(
+            self.field, self.cdb, self.scene, fonts, self.latin)
+        self.assertEqual(target, again)
+        self.assertEqual(fonts, repeated_fonts)
+        self.assertEqual(second["extra_font_records"], 0)
+
+    def test_reuse_requires_both_font_sizes_to_match(self):
+        self.scene["messages"][0]["parts"] = ["Hello there friend ", "Gin Tama", "!"]
+        _, fonts, _, report = self.build()
+        code = next(iter(report["clusters"].values()))
+        modified = bytearray(fonts[1][0])
+        modified[(code - 1) * fonts[1][1] + 4] ^= 1
+        changed = [fonts[0], (bytes(modified), fonts[1][1])]
+        _, result, _, repeated = c.prepare(
+            self.field, self.cdb, self.scene, changed, self.latin)
+        self.assertGreater(repeated["extra_font_records"], 0)
+        self.assertEqual(result[0][0][:len(fonts[0][0])], fonts[0][0])
+        self.assertEqual(result[1][0][:len(modified)], bytes(modified))
+
+    def test_full_bank_reuses_existing_clusters_but_rejects_new_ones(self):
+        self.scene["messages"][0]["parts"] = ["Hello there friend ", "Gin Tama", "!"]
+        target, fonts, _, _ = self.build()
+        full = [(font + bytes((0xFEFF - len(font) // stride) * stride), stride)
+                for font, stride in fonts]
+        again, result, _, report = c.prepare(
+            self.field, self.cdb, self.scene, full, self.latin)
+        self.assertEqual(again, target)
+        self.assertEqual(result, full)
+        self.assertEqual(report["extra_font_records"], 0)
+        self.scene["messages"][0]["parts"] = ["zzzzzzzzzzzzzzzzz ", "zzzzzz", "!"]
+        with self.assertRaisesRegex(ValueError, "cluster bank exhausted"):
+            c.prepare(
+                self.field, self.cdb, self.scene, full, self.latin)
+
+    def test_rejects_existing_cluster_at_reserved_control_code(self):
+        self.scene["messages"][0]["parts"] = ["Hello there friend ", "Gin Tama", "!"]
+        _, fonts, _, report = self.build()
+        code = next(iter(report["clusters"].values()))
+        for reserved_code in (0xFF00, c.LINE):
+            oversized = []
+            for font, stride in fonts:
+                bank = bytearray(font)
+                at = (code - 1) * stride
+                record = bytes(bank[at:at + stride])
+                bank[at:at + stride] = bytes(stride)
+                bank.extend(bytes((reserved_code - 1 - len(bank) // stride) * stride))
+                bank.extend(record)
+                oversized.append((bytes(bank), stride))
+            with self.subTest(reserved_code=hex(reserved_code)):
+                with self.assertRaisesRegex(ValueError, "overlaps control codes"):
+                    c.prepare(
+                        self.field, self.cdb, self.scene, oversized, self.latin)
+
+    def test_rejects_incomplete_records_in_either_font_bank(self):
+        for damaged_banks in ((0,), (1,), (0, 1)):
+            fonts = [(font + (b"\0" if i in damaged_banks else b""), stride)
+                     for i, (font, stride) in enumerate(self.fonts)]
+            with self.subTest(damaged_banks=damaged_banks):
+                with self.assertRaisesRegex(ValueError, "Font banks disagree"):
+                    c.prepare(
+                        self.field, self.cdb, self.scene, fonts, self.latin)
+
 if __name__ == "__main__":
     unittest.main()

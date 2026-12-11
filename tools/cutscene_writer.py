@@ -231,12 +231,21 @@ def prepare(field, cdb, scene, fonts, latin, *, minimum_offset=16):
     )
     require(
         len(fonts) == 2
+        and all(type(stride) is int and stride > 0 and len(font) % stride == 0
+                for font, stride in fonts)
         and len(fonts[0][0]) // fonts[0][1] == len(fonts[1][0]) // fonts[1][1],
         "Font banks disagree",
     )
-    extended = [bytearray(font) for font, _ in fonts]
     first_code = len(fonts[0][0]) // fonts[0][1] + 1
+    require(first_code <= 0xFF00, "Font bank overlaps control codes")
+    extended = [bytearray(font) for font, _ in fonts]
     clusters, messages, spans = {}, [], []
+    # Identical glyphs from earlier scripts can share a font-bank record.
+    existing_records = {}
+    for glyph_index in range(first_code - 1):
+        pair = tuple(bytes(font[glyph_index * stride:(glyph_index + 1) * stride])
+                     for font, stride in fonts)
+        existing_records.setdefault(pair, glyph_index + 1)
     target = bytearray(field)
 
     def size(text):
@@ -249,11 +258,16 @@ def prepare(field, cdb, scene, fonts, latin, *, minimum_offset=16):
         if len(text) == 1:
             return encode_text(text, latin)[0]
         if text not in clusters:
-            code = first_code + len(clusters)
-            require(code < 0xFF00, "English cluster bank exhausted")
+            pair = tuple(bytes(cluster_record(text, font, stride, latin))
+                         for font, stride in fonts)
+            code = existing_records.get(pair)
+            if code is None:
+                code = len(extended[0]) // fonts[0][1] + 1
+                require(code < 0xFF00, "English cluster bank exhausted")
+                existing_records[pair] = code
+                for bank, record in zip(extended, pair):
+                    bank.extend(record)
             clusters[text] = code
-            for i, (font, stride) in enumerate(fonts):
-                extended[i].extend(cluster_record(text, font, stride, latin))
         return clusters[text]
 
     for row in scene["messages"]:
@@ -350,7 +364,7 @@ def prepare(field, cdb, scene, fonts, latin, *, minimum_offset=16):
         spans,
         {
             "messages": messages,
-            "extra_font_records": len(clusters),
+            "extra_font_records": len(extended[0]) // fonts[0][1] - (first_code - 1),
             "clusters": clusters,
         },
     )
