@@ -5,21 +5,25 @@ from __future__ import annotations
 
 import base64
 import copy
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from credits import (
     FORMAT,
+    NoGitHubRedirect,
     add_merged,
+    github,
     measure_reference_records,
     measure_records,
     read_ledger,
     render,
+    revision_batch,
     text_measurement,
     valid_entry,
     verified_entry,
@@ -411,6 +415,149 @@ class CreditMeasurementTests(unittest.TestCase):
             render(ledger), encoding="utf-8"
         )
         self.assertEqual(validate(fixture.base, fixture.candidate)["staged_credits"], 1)
+
+
+class RevisionBatchTests(unittest.TestCase):
+    def fetch(self, raw, *, path="reference/battle.json", encoding="base64",
+              metadata=None, raw_response=None, response_url=None):
+        data = {
+            "type": "file", "path": path, "encoding": encoding,
+            "size": len(raw),
+            "content": base64.b64encode(raw).decode() if encoding == "base64" else "",
+            "download_url": "https://attacker.invalid/steal-token",
+        }
+        data.update(metadata or {})
+        self.requests, self.read_limits = [], []
+        bodies = [json.dumps(data).encode()]
+        if encoding == "none":
+            bodies.append(raw if raw_response is None else raw_response)
+
+        def open_response(request, timeout):
+            self.requests.append(request)
+            self.assertEqual(timeout, 15)
+            payload = io.BytesIO(bodies.pop(0))
+            response = Mock()
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=False)
+            response.geturl.return_value = (
+                response_url[len(self.requests) - 1] if isinstance(response_url, list)
+                else response_url or request.full_url
+            )
+            response.getcode.return_value = 200
+
+            def read(limit):
+                self.read_limits.append(limit)
+                return payload.read(limit)
+
+            response.read.side_effect = read
+            return response
+
+        opener = Mock()
+        opener.open.side_effect = open_response
+        with patch("credits.urllib.request.build_opener", return_value=opener) as builder:
+            try:
+                return revision_batch(path, HEAD, "test", "owner/repo")
+            finally:
+                self.assertTrue(all(isinstance(call.args[0], NoGitHubRedirect)
+                                    for call in builder.call_args_list))
+
+    def test_large_base64_battle_uses_bounded_larger_envelope_only_at_exact_path(self):
+        raw = json.dumps(battle("A line.")).encode()
+        raw += b" " * (10_000_000 - len(raw))
+        self.assertEqual(self.fetch(raw), battle("A line."))
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.read_limits, [15_000_001])
+        self.assertEqual(self.requests[0].get_header("Accept"),
+                         "application/vnd.github.object+json")
+
+    def test_large_raw_battle_uses_same_pinned_api_url_and_ignores_download_url(self):
+        raw = json.dumps(battle("A line.")).encode() + b" " * 2_000_001
+        self.assertEqual(self.fetch(raw, encoding="none"), battle("A line."))
+        url = f"https://api.github.com/repos/owner/repo/contents/reference/battle.json?ref={HEAD}"
+        self.assertEqual([request.full_url for request in self.requests], [url, url])
+        self.assertEqual(self.requests[1].get_header("Accept"),
+                         "application/vnd.github.raw+json")
+        self.assertEqual(self.read_limits, [15_000_001, 10_000_001])
+
+    def test_nonbattle_paths_keep_two_megabyte_limit_in_both_encodings(self):
+        for path in (PATH, "reference/opening_scene.json", "reference/cutscenes/s03.json"):
+            for encoding in ("base64", "none"):
+                with self.subTest(path=path, encoding=encoding):
+                    with self.assertRaisesRegex(ValueError, "file exceeds"):
+                        self.fetch(b"{}", path=path, encoding=encoding,
+                                   metadata={"size": 2_000_001})
+                    self.assertEqual(len(self.requests), 1)
+                    self.assertEqual(self.read_limits, [4_000_001])
+
+    def test_nonbattle_raw_fallback_accepts_up_to_existing_limit(self):
+        raw = json.dumps(batch("A line.")).encode()
+        raw += b" " * (2_000_000 - len(raw))
+        self.assertEqual(self.fetch(raw, path=PATH, encoding="none"), batch("A line."))
+        self.assertEqual(self.read_limits, [4_000_001, 2_000_001])
+
+    def test_battle_metadata_over_ten_megabytes_rejected_before_raw_request(self):
+        with self.assertRaisesRegex(ValueError, "file exceeds"):
+            self.fetch(b"{}", encoding="none", metadata={"size": 10_000_001})
+        self.assertEqual(len(self.requests), 1)
+
+    def test_decoded_and_raw_byte_counts_must_match_metadata(self):
+        for encoding in ("base64", "none"):
+            for size in (1, 3):
+                with self.subTest(encoding=encoding, size=size):
+                    with self.assertRaisesRegex(ValueError, "size disagrees"):
+                        self.fetch(b"{}", encoding=encoding, metadata={"size": size})
+        with self.assertRaisesRegex(ValueError, "size disagrees"):
+            self.fetch(b"{}", encoding="none", raw_response=b"{")
+        with self.assertRaisesRegex(ValueError, "response exceeds"):
+            self.fetch(b"{}", encoding="none", raw_response=b" " * 10_000_001)
+
+    def test_wrong_returned_path_and_invalid_encoding_never_fetch_raw(self):
+        for mutation in ({"path": "README.md"}, {"type": "symlink"},
+                         {"content": "unexpected"}, {"encoding": "other"}):
+            with self.subTest(mutation=mutation):
+                with self.assertRaises(ValueError):
+                    self.fetch(b"{}", encoding="none", metadata=mutation)
+                self.assertEqual(len(self.requests), 1)
+
+    def test_only_accepted_paths_and_commit_shas_can_start_requests(self):
+        with patch("credits.github") as network:
+            for path, sha in (("README.md", HEAD), (PATH, "main"),
+                              ("reference/battle.json?ref=main", HEAD),
+                              ("reference/../reference/battle.json", HEAD)):
+                with self.subTest(path=path, sha=sha), self.assertRaises(ValueError):
+                    revision_batch(path, sha, "test", "owner/repo")
+            network.assert_not_called()
+
+    def test_duplicate_and_nonfinite_json_rejected_in_both_encodings(self):
+        for raw in (b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":Infinity}',
+                    b'{"x":-Infinity}', b'{"x":1e999}'):
+            for encoding in ("base64", "none"):
+                with self.subTest(raw=raw, encoding=encoding), self.assertRaises(ValueError):
+                    self.fetch(raw, encoding=encoding)
+
+    def test_redirects_and_unexpected_final_urls_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "requested credits resource"):
+            self.fetch(b"{}", response_url="https://attacker.invalid/redirect")
+        self.assertEqual(self.read_limits, [])
+        url = f"https://api.github.com/repos/owner/repo/contents/reference/battle.json?ref={HEAD}"
+        with self.assertRaisesRegex(ValueError, "requested credits resource"):
+            self.fetch(b"{}", encoding="none",
+                       response_url=[url, "https://attacker.invalid/raw-redirect"])
+        self.assertEqual(self.read_limits, [15_000_001])
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "redirects are forbidden"):
+                NoGitHubRedirect().redirect_request(
+                    Mock(), None, status, "Redirect", {}, "https://attacker.invalid/steal-token")
+
+    def test_unrelated_api_responses_keep_existing_limit_and_strict_json(self):
+        for path in ("pulls/22", f"contents/reference/battle.json?ref=main",
+                     f"contents/reference/cutscenes/s03.json?ref={HEAD}"):
+            with patch("credits.github_payload", return_value=b"{}") as payload:
+                self.assertEqual(github(path, "test", "owner/repo"), {})
+                self.assertEqual(payload.call_args.kwargs["limit"], 4_000_000)
+        for raw in (b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":1e999}'):
+            with patch("credits.github_payload", return_value=raw), self.assertRaises(ValueError):
+                github("pulls/22", "test", "owner/repo")
 
 
 class RemoteCreditTests(unittest.TestCase):

@@ -15,8 +15,9 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from validate_pr import check_text, load, unique_keys
+from validate_pr import check_text, load
 from field_markup import strip_colors
+from text_policy import strict_json
 
 FORMAT = "gintama-translation-credits-v2"
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,25 +31,46 @@ BATCH_PATH = re.compile(r"translations/(?:ready|graphics)/[a-z][a-z0-9_]{0,79}\.
 REFERENCE_PATHS = {"reference/opening_scene.json", "reference/battle.json", *(f"reference/cutscenes/s0{i}.json" for i in range(2, 6))}
 REPOSITORY_URL = "https://github.com/zthegin/Gintama---Gintoki-vs-Hijikata-game-english-translation"
 WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+BATTLE_JSON_LIMIT = 10_000_000
+BATCH_JSON_LIMIT = 2_000_000
+PINNED_BATTLE_CONTENTS = re.compile(r"contents/reference/battle\.json\?ref=[0-9a-f]{40}\Z")
 
 
-def github(path: str, token: str, repo: str):
+class NoGitHubRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("GitHub redirects are forbidden during credits review")
+
+
+def github_payload(path: str, token: str, repo: str, *, accept: str, limit: int) -> bytes:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("Invalid repository identifier")
+    url = f"https://api.github.com/repos/{repo}/{path}"
     request = urllib.request.Request(
-        f"https://api.github.com/repos/{repo}/{path}",
+        url,
         headers={
             "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
+            "Accept": accept,
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "gintama-credit-bot",
         },
     )
-    with urllib.request.urlopen(request, timeout=15) as response:
-        payload = response.read(4_000_001)
-    if len(payload) > 4_000_000:
+    opener = urllib.request.build_opener(NoGitHubRedirect())
+    with opener.open(request, timeout=15) as response:
+        if response.geturl() != url or response.getcode() != 200:
+            raise ValueError("GitHub did not return the requested credits resource")
+        payload = response.read(limit + 1)
+    if len(payload) > limit:
         raise ValueError("GitHub response exceeds credits review limit")
-    return json.loads(payload, object_pairs_hook=unique_keys)
+    return payload
+
+
+def github(path: str, token: str, repo: str):
+    # The large battle file's base64 envelope is also bounded. Other API
+    # endpoints retain their existing response limit.
+    limit = 15_000_000 if PINNED_BATTLE_CONTENTS.fullmatch(path) else 4_000_000
+    accept = ("application/vnd.github.object+json" if path.startswith("contents/")
+              else "application/vnd.github+json")
+    return strict_json(github_payload(path, token, repo, accept=accept, limit=limit))
 
 
 def pull_files(number: int, token: str, repo: str) -> list[dict]:
@@ -419,23 +441,36 @@ def measure_reference_records(path: str, before: dict, after: dict) -> list[dict
 
 
 def revision_batch(path: str, sha: str, token: str, repo: str) -> dict:
+    if (not isinstance(path, str) or not (BATCH_PATH.fullmatch(path) or path in REFERENCE_PATHS)
+            or not isinstance(sha, str) or not SHA.fullmatch(sha)):
+        raise ValueError("Invalid immutable translation path or revision")
+    limit = BATTLE_JSON_LIMIT if path == "reference/battle.json" else BATCH_JSON_LIMIT
     encoded = urllib.parse.quote(path, safe="/")
-    data = github(f"contents/{encoded}?ref={sha}", token, repo)
+    endpoint = f"contents/{encoded}?ref={sha}"
+    data = github(endpoint, token, repo)
     if (
-        data.get("type") != "file"
-        or data.get("encoding") != "base64"
+        not isinstance(data, dict)
+        or data.get("type") != "file"
         or data.get("path") != path
     ):
         raise ValueError("GitHub did not return the requested translation file")
-    if type(data.get("size")) is not int or not 0 < data["size"] <= 2_000_000:
+    if type(data.get("size")) is not int or not 0 < data["size"] <= limit:
         raise ValueError("Translation file exceeds credits review limit")
-    try:
-        raw = base64.b64decode("".join(data["content"].split()), validate=True)
-    except (binascii.Error, TypeError) as error:
-        raise ValueError("Invalid translation file encoding") from error
+    if data.get("encoding") == "base64" and isinstance(data.get("content"), str):
+        try:
+            raw = base64.b64decode("".join(data["content"].split()), validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise ValueError("Invalid translation file encoding") from error
+    elif data.get("encoding") == "none" and data.get("content") == "":
+        # GitHub omits Contents bodies above 1 MB. Request raw media from the
+        # same pinned API path; never follow a response-supplied download URL.
+        raw = github_payload(endpoint, token, repo,
+                             accept="application/vnd.github.raw+json", limit=limit)
+    else:
+        raise ValueError("Invalid translation file encoding")
     if len(raw) != data["size"]:
         raise ValueError("Translation file size disagrees with GitHub")
-    return json.loads(raw, object_pairs_hook=unique_keys)
+    return strict_json(raw)
 
 
 def merged_entry(

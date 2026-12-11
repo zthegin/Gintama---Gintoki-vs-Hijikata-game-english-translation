@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from check_public_tree import check as publication_check
-from validate_pr import check_repo, inventory, load
+from validate_pr import check_repo, inventory, load, load_reference
 
 from credits import read_ledger, render
 from issue_imports import read_issue_ledger, validate_script_changes
@@ -74,7 +74,9 @@ def validate(base: Path, staged: Path) -> dict:
     if any(by_issue.get(entry["number"]) != entry for entry in old_issues):
         raise ValueError("Promotion would alter/remove published issue receipts")
     for name in REFERENCE_PATHS & changed:
-        validate_script_changes(name, load(a[name]), load(b[name]), root=base)
+        validate_script_changes(
+            name, load_reference(a[name], name), load_reference(b[name], name), root=base
+        )
     if (staged / "TRANSLATORS.md").read_text(encoding="utf-8") != render(
         {"entries": new}, new_issues
     ):

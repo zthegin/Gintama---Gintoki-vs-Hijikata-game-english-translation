@@ -61,6 +61,14 @@ def load(path: Path, max_bytes=2_000_000):
     )
 
 
+def load_reference(path: Path, relative: str):
+    if relative not in REFERENCE_PATHS:
+        raise ValueError("Unsupported reference translation path")
+    if relative == "reference/battle.json":
+        return load(path, 10_000_000)
+    return load(path)
+
+
 def inventory(root: Path) -> dict[str, Path]:
     found = {}
     for parent, directories, names in os.walk(root, followlinks=False):
@@ -174,9 +182,9 @@ def check_repo(root: Path) -> tuple[dict, dict]:
         scene = load(root / "reference/opening_scene.json")
         validate_script_changes("reference/opening_scene.json", scene, scene, root=root)
     if (root / "reference/battle.json").is_file():
-        from battle_writer import load_pack
+        from battle_writer import validate_pack
 
-        load_pack(root=root)
+        validate_pack(load_reference(root / "reference/battle.json", "reference/battle.json"))
     for path in sorted((root / "reference/cutscenes").glob("*.json")):
         from cutscene_writer import load_scene
         from issue_imports import validate_script_changes
@@ -241,17 +249,19 @@ def validate(base: Path, candidate: Path) -> dict:
     for rel in changed:
         if rel.startswith("csv/"):
             continue  # Checked against the canonical JSON by check_repo(candidate).
-        previous = load(base_files[rel])
-        proposed = load(new_files[rel])
         if rel in REFERENCE_PATHS:
             from issue_imports import validate_script_changes
             from credits import measure_reference_records
 
+            previous = load_reference(base_files[rel], rel)
+            proposed = load_reference(new_files[rel], rel)
             validate_script_changes(rel, previous, proposed, root=base)
             measured = measure_reference_records(rel, previous, proposed)
             edits += len(measured)
             english_changes += len(measured)
             continue
+        previous = load(base_files[rel])
+        proposed = load(new_files[rel])
         if (
             set(previous) != set(proposed)
             or previous["batch_id"] != proposed["batch_id"]

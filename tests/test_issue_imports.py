@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -293,6 +294,74 @@ class IssueImportTests(unittest.TestCase):
         self.assertEqual(json.loads(outputs["reference/battle.json"])["scripts"][0]["messages"][0]["parts"], ["Try me!"])
         with self.assertRaises(ValueError):
             issues.propose(self.root, issue(body.replace(HASH, "f" * 64)))
+
+    def test_website_issue_roundtrip_keeps_full_battle_catalog_compact(self):
+        import check_issue_import
+        from check_public_tree import MAX_TRACKED_FILE
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node is required to exercise the website suggestion codec")
+        pack = {"format": "gintama-battle-v1", "notes": [], "scripts": []}
+        index = {"format": "gintama-battle-index-v1", "source_rom_sha256": "e" * 64, "scripts": []}
+        # Match the complete catalog's record count without depending on its
+        # English wording. Every fixture record has a trusted source entry.
+        for number, count in enumerate((18000, 18000, 17816)):
+            script = {"script": f"battle/script/message/example{number}.msb", "source_msb_sha256": "c" * 64,
+                      "source_cdb_sha256": "d" * 64, "record_count": count,
+                      "messages": [{"offset": 4 + 16 * i, "source_words_sha256": HASH, "parts": ["Old battle line."]} for i in range(count)]}
+            pack["scripts"].append(script)
+            index["scripts"].append({"script": script["script"], "source_msb_sha256": script["source_msb_sha256"],
+                                     "records": [[row["offset"], row["offset"] + 12, HASH, 1] for row in script["messages"]]})
+        original = issues.encoded(pack, compact=True)
+        self.assertGreater(len(original), 2_000_000)
+        self.assertGreater(len(issues.encoded(pack)), MAX_TRACKED_FILE)
+        self.write("reference/battle.json", original)
+        self.write("reference/battle_index.json", issues.encoded(index, compact=True))
+        self.write("graphics/ui_recipes.json", issues.encoded({"source_rom_sha256": "e" * 64}))
+        script = pack["scripts"][0]
+        row = script["messages"][0]
+        codec = (Path(__file__).resolve().parents[1] / "web/battle-codec.mjs").as_uri()
+        javascript = """import fs from 'node:fs';
+const {battleSuggestion} = await import(process.argv[1]);
+const {script, row} = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(battleSuggestion(script, row, ['Try me!']));"""
+        website_body = subprocess.check_output(
+            [node, "--input-type=module", "--eval", javascript, codec],
+            input=json.dumps({"script": {k: v for k, v in script.items() if k != "messages"}, "row": row}),
+            text=True, timeout=30,
+        )
+        submitted = issue(website_body)
+        outputs, entry = issues.propose(self.root, submitted)
+        battle_payload = outputs["reference/battle.json"]
+        self.assertLess(len(battle_payload), MAX_TRACKED_FILE)
+        self.assertLessEqual(len(battle_payload), 10_000_000)
+        self.assertEqual(battle_payload.count(b"\n"), 1)
+        final = json.loads(battle_payload)
+        self.assertEqual(sum(len(s["messages"]) for s in final["scripts"]), 53816)
+        expected = copy.deepcopy(pack)
+        expected["scripts"][0]["messages"][0]["parts"] = ["Try me!"]
+        self.assertEqual(final, expected)
+        self.assertEqual(entry["record"]["kind"], "revision")
+        self.assertEqual(outputs[issues.LEDGER], issues.encoded(json.loads(outputs[issues.LEDGER])))
+        self.assertEqual((self.root / "reference/battle.json").read_bytes(), original)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            candidate = Path(temporary) / "candidate"
+            shutil.copytree(self.root, candidate, ignore=shutil.ignore_patterns(".git"))
+            for name, payload in outputs.items():
+                (candidate / name).write_bytes(payload)
+            # Publication scanning has its own suite; the fixed file-size cap
+            # is asserted above. Exercise real receipt/output reconstruction.
+            with patch.object(check_issue_import, "publication_check", return_value=[]):
+                result = check_issue_import.validate(
+                    self.root, candidate, fetch=lambda *args, **kwargs: submitted, expected_number=7,
+                )
+                self.assertEqual(result["english_changes"], 1)
+                self.assertEqual(result["changed_files"], 3)
+                (candidate / "reference/battle.json").write_bytes(issues.encoded(final))
+                with self.assertRaisesRegex(ValueError, "files differ"):
+                    check_issue_import.validate(self.root, candidate, fetch=lambda *args, **kwargs: submitted)
 
 
 if __name__ == "__main__":

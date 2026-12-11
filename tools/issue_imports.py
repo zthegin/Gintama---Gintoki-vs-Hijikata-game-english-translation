@@ -28,8 +28,9 @@ class ImportProblem(ValueError):
     """An actionable import error whose message contains no submitted payload."""
 
 
-def encoded(value):
-    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+def encoded(value, *, compact=False):
+    options = {"separators": (",", ":")} if compact else {"indent": 2}
+    return (json.dumps(value, ensure_ascii=False, **options) + "\n").encode("utf-8")
 
 
 def english_hash(value):
@@ -363,7 +364,12 @@ def propose(root, issue):
             raise ImportProblem("This wording has already received issue credit")
     ledger["entries"].append(entry)
     ledger["entries"].sort(key=lambda e: e["number"])
-    outputs[path] = encoded(data)
+    # The full battle catalog fits the existing review/publication bounds only
+    # without indentation. Other translation files and credit ledgers retain
+    # their existing canonical formatting.
+    outputs[path] = encoded(data, compact=path == "reference/battle.json")
+    if path == "reference/battle.json" and len(outputs[path]) > 10000000:
+        raise ImportProblem("Battle translation file exceeds review limit")
     outputs[LEDGER] = encoded(ledger)
     outputs["TRANSLATORS.md"] = render(read_ledger(safe_path(root, "credits/merged_prs.json")), ledger).encode("utf-8")
     return outputs, entry
