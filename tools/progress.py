@@ -36,9 +36,12 @@ opening = json.loads((root / "reference/opening_scene.json").read_text(encoding=
 from battle_writer import load_pack
 
 battle = load_pack(root=root)
-battle_count = sum(row["record_count"] for row in battle["scripts"])
+battle_index = json.loads((root / "reference/battle_index.json").read_text(encoding="utf-8"))
+battle_count = sum(len(row["records"]) for row in battle_index["scripts"])
+battle_scanned = sum(row["record_count"] for row in battle["scripts"])
 battle_filled = sum(len(row["messages"]) for row in battle["scripts"])
 print(f"Field: {field_filled}/{field_count} indexed messages ({field_filled / field_count:.2%})")
 print(f"Opening: {len(opening['messages'])} bundled English entries")
-print(f"Battle: {battle_filled}/{battle_count} indexed records ({battle_filled / battle_count:.2%})")
+print(f"Battle: {battle_filled}/{battle_count} editable indexed records ({battle_filled / battle_count:.2%})")
+print(f"Battle scripts: {battle_scanned} scanned records; {battle_scanned - battle_count} outside the editable index.")
 print("Battle counts include repeated variants. These are script-entry counts, not whole-game completion.")

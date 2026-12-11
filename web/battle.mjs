@@ -144,7 +144,7 @@ try {
   state.repository = catalog.repository;
   pack.scripts.forEach((script, i) => {
     const option = document.createElement('option'); option.value = String(i);
-    option.textContent = `${script.script.slice(14, -4)} (${script.messages.length}/${script.record_count})`;
+    option.textContent = `${script.script.slice(14, -4)} (${script.messages.length} translated; ${script.record_count} scanned)`;
     $('battle-script').append(option);
   });
   $('battle-script').value = String(pack.scripts.findIndex((s) => s.script === 'battle/script/character/gintoki.msb'));

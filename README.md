@@ -89,7 +89,7 @@ The table counts records with English text. In-game proofreading is still underw
 | --- | ---: | ---: |
 | Field dialogue | 22,480 / 22,480 entries | 100.00% |
 | Field batches | 114 / 114 complete | 100.00% |
-| Battle dialogue | 7,180 / 142,242 entries | 5.05% |
+| Battle dialogue | 53,816 / 53,816 editable entries | 100.00% |
 | Cutscene dialogue | 4,064 / 4,064 editable entries | 100.00% |
 | Graphical variants | 650 | Total not catalogued |
 | Native UI text | 125 slots | Total not catalogued |
@@ -98,7 +98,7 @@ All 114 numbered field batches are filled. The 22,480 field records include dial
 
 All 4,064 supported cutscene records across `s01`–`s05` have English text. Another 48 records are read-only and remain unchanged; the `sub` script has no supported dialogue. Short message slots sometimes require abbreviated wording, so in-game proofreading still matters.
 
-Battle translation is ongoing. All 90 scripts are indexed in the [Battle editor](https://zthegin.github.io/battle.html), where you can work on unfinished lines or suggest corrections. The battle total includes repeated lines.
+All 53,816 editable battle records across 90 scripts have English text. The [Battle editor](https://zthegin.github.io/battle.html) can still be used to suggest corrections. The full scripts contain 142,242 scanned records; the other 88,426 are outside the editable index and are not included in this completion figure. The translated count includes repeated lines and indexed test records, and in-game proofreading is still needed.
 
 These are percentages of the indexed records, not of the whole game. Some strings may still need indexing, and complete in-game playtesting is pending. The graphics and native UI totals have no complete inventory to compare against.
 
